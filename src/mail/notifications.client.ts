@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { fetchWithTimeout } from '../common/fetch-with-timeout';
+import { CODE_TTL_MINUTES } from '../auth/two-factor';
 
 /** The request signals we can describe a sign-in with. */
 export interface LoginAlertDetails {
@@ -50,6 +51,38 @@ export class NotificationsClient {
         occurredAt: (details.occurredAt ?? new Date()).toISOString(),
       },
     });
+  }
+
+  /**
+   * Emails a sign-in code (WEB-20). Unlike the alert this one is awaited: the
+   * person is waiting for it, so a failure has to reach them. Returns whether
+   * SMTP accepted the message; false on any failure, never throws.
+   */
+  async sendLoginCode(
+    sellerId: string,
+    { code, locale }: { code: string; locale?: string },
+  ): Promise<boolean> {
+    const mutation = /* GraphQL */ `
+      mutation SendLoginCodeEmail($input: LoginCodeEmailInput!) {
+        sendLoginCodeEmail(input: $input)
+      }
+    `;
+    try {
+      const data = await this._callUsers(mutation, {
+        input: {
+          sellerId,
+          code,
+          expiresInMinutes: CODE_TTL_MINUTES,
+          ...(locale && { language: locale }),
+        },
+      });
+      return data['sendLoginCodeEmail'] === true;
+    } catch (error) {
+      this.logger.error(
+        `sendLoginCodeEmail for seller ${sellerId} failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return false;
+    }
   }
 
   // ─── helpers ──────────────────────────────────────────────────────────────

@@ -7,6 +7,7 @@ import { AuthService } from './auth.service';
 import { JwtStrategy } from './strategies/jwt.strategy';
 import { I18nService } from '../common/i18n';
 import { TokenRepository } from './token.repository';
+import { TwoFactorService } from './two-factor.service';
 import { MailModule } from '../mail/mail.module';
 
 @Module({
@@ -23,7 +24,13 @@ import { MailModule } from '../mail/mail.module';
     }),
   ],
   controllers: [AuthController],
-  providers: [AuthService, JwtStrategy, I18nService, TokenRepository],
+  providers: [
+    AuthService,
+    JwtStrategy,
+    I18nService,
+    TokenRepository,
+    TwoFactorService,
+  ],
   exports: [AuthService, JwtModule],
 })
 export class AuthModule {}

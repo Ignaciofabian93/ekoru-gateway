@@ -25,6 +25,23 @@ export const translations: Record<string, TranslationMap> = {
     'auth.token_refresh_failed': 'No se pudo generar un nuevo token de acceso',
     'auth.token_invalid': 'Token de acceso inválido',
     'auth.token_revoked': 'El token de actualización ha sido revocado',
+    'auth.two_factor_code_sent':
+      'Te enviamos un código de 6 dígitos a tu correo.',
+    'auth.two_factor_confirm_device':
+      'Confirma con tu huella o tu rostro, o pide un código por correo.',
+    'auth.two_factor_invalid_code': 'El código no es correcto.',
+    'auth.two_factor_device_refused':
+      'Este teléfono ya no puede confirmar tu inicio de sesión. Pide un código por correo.',
+    'auth.two_factor_expired':
+      'El código caducó o se intentó demasiadas veces. Inicia sesión de nuevo.',
+    'auth.two_factor_resend_wait':
+      'Espera {{seconds}} segundos para pedir otro código.',
+    'auth.two_factor_send_failed':
+      'No pudimos enviar el código. Intenta de nuevo en unos minutos.',
+    'auth.two_factor_update_required':
+      'Tu cuenta usa verificación en dos pasos. Actualiza la app para iniciar sesión, o entra desde la web.',
+    'auth.two_factor_off':
+      'Activa la verificación en dos pasos antes de usar tu huella o tu rostro.',
     'errors.unexpected':
       'Ocurrió un error inesperado. Intenta de nuevo en unos minutos. (ref {{ref}})',
   },
@@ -49,6 +66,22 @@ export const translations: Record<string, TranslationMap> = {
     'auth.token_refresh_failed': 'Could not generate a new access token',
     'auth.token_invalid': 'Invalid access token',
     'auth.token_revoked': 'Refresh token has been revoked',
+    'auth.two_factor_code_sent': 'We emailed you a 6-digit code.',
+    'auth.two_factor_confirm_device':
+      'Confirm with your fingerprint or face, or ask for a code by email.',
+    'auth.two_factor_invalid_code': "That code isn't right.",
+    'auth.two_factor_device_refused':
+      "This phone can't confirm your sign-in anymore. Ask for a code by email.",
+    'auth.two_factor_expired':
+      'The code expired or was tried too many times. Sign in again.',
+    'auth.two_factor_resend_wait':
+      'Wait {{seconds}} seconds to ask for another code.',
+    'auth.two_factor_send_failed':
+      "We couldn't send the code. Try again in a few minutes.",
+    'auth.two_factor_update_required':
+      'Your account uses two-step verification. Update the app to sign in, or sign in on the web.',
+    'auth.two_factor_off':
+      'Turn on two-step verification before using your fingerprint or face.',
     'errors.unexpected':
       'Something went wrong on our side. Please try again in a few minutes. (ref {{ref}})',
   },

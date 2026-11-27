@@ -222,6 +222,7 @@ model Seller {
   businessProfile                        BusinessProfile?
   personProfile                          PersonProfile?
   product                                Product[]
+  sellerPreferences                      SellerPreferences?
   service                                Service[]
   storeProduct                           StoreProduct[]
   businessMembershipSubscription         BusinessMembershipSubscription[]
@@ -581,5 +582,45 @@ model BannedSeller {
   @@index([isActive])
   @@index([bannedById])
   @@index([expiresAt])
+}
+
+model SellerPreferences {
+  id                       Int      @id @default(autoincrement())
+  sellerId                 String   @unique
+  enableEmailNotifications Boolean  @default(false)
+  enablePushNotifications  Boolean  @default(false)
+  showMySocials            Boolean  @default(false)
+  showMyAddress            Boolean  @default(false)
+  enableTwoFactorAuth      Boolean  @default(false)
+  enableLoginAlerts        Boolean  @default(false)
+  createdAt                DateTime @default(now())
+  updatedAt                DateTime @updatedAt
+  seller                   Seller   @relation(fields: [sellerId], references: [id], onDelete: Cascade)
+}
+
+model LoginChallenge {
+  id         String    @id @default(uuid())
+  sellerId   String
+  tokenHash  String    @unique
+  codeHash   String?
+  attempts   Int       @default(0)
+  sends      Int       @default(0)
+  lastSentAt DateTime?
+  expiresAt  DateTime
+  createdAt  DateTime  @default(now())
+
+  @@index([sellerId])
+  @@index([expiresAt])
+}
+
+model TrustedDevice {
+  id         String    @id @default(uuid())
+  sellerId   String
+  secretHash String    @unique
+  name       String?
+  lastUsedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  @@index([sellerId])
 }
 

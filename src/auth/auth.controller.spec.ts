@@ -1,6 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import type { Request, Response } from 'express';
-import { AuthController, readCredentials } from './auth.controller';
+import {
+  AuthController,
+  readCredentials,
+  readSignInHints,
+} from './auth.controller';
 import type { AuthService } from './auth.service';
 import type { I18nService } from '../common/i18n';
 
@@ -39,6 +43,10 @@ describe('AuthController sign-in', () => {
   const authService = {
     login: jest.fn().mockResolvedValue({ token: 't' }),
     loginAdmin: jest.fn().mockResolvedValue({ token: 't' }),
+    verifyTwoFactor: jest.fn().mockResolvedValue({ token: 't' }),
+    sellerOfAccessToken: jest.fn((token?: string) =>
+      token ? 'seller-1' : null,
+    ),
   };
   const i18n = {
     parseAcceptLanguage: jest.fn().mockReturnValue('ES'),
@@ -88,6 +96,59 @@ describe('AuthController sign-in', () => {
       res,
       'ES',
       { userAgent: 'Mozilla/5.0 (test)', ipAddress: '203.0.113.7' },
+      expect.any(Object),
     );
+  });
+
+  it('passes the two-step hints and the session already on the request (WEB-20)', async () => {
+    await controller.login(
+      {
+        email: 'ana@example.com',
+        password: 'secret',
+        twoFactor: true,
+        deviceId: '3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f',
+      },
+      request({
+        'accept-language': 'fr-CA,fr;q=0.9',
+        authorization: 'Bearer access-token',
+      }),
+      res,
+    );
+
+    expect(authService.sellerOfAccessToken).toHaveBeenCalledWith(
+      'access-token',
+    );
+    expect(authService.login).toHaveBeenCalledWith(
+      'ana@example.com',
+      'secret',
+      res,
+      'ES',
+      expect.any(Object),
+      {
+        twoFactorCapable: true,
+        deviceId: '3f1c2d4e-5a6b-4c7d-8e9f-0a1b2c3d4e5f',
+        locale: 'fr',
+        sessionSellerId: 'seller-1',
+      },
+    );
+  });
+
+  it('ignores a device id that is not one the gateway issues', () => {
+    expect(readSignInHints({ deviceId: "x' OR 1=1" })).toEqual({
+      twoFactorCapable: false,
+      deviceId: null,
+    });
+    expect(readSignInHints({ twoFactor: 'true' }).twoFactorCapable).toBe(false);
+  });
+
+  it('answers 400 to a verify body without a 6-digit code or a device', async () => {
+    await expect(
+      controller.verifyTwoFactor(
+        { challengeToken: 'abc', code: '12345' },
+        request(),
+        res,
+      ),
+    ).rejects.toThrow(new BadRequestException('auth.two_factor_invalid_code'));
+    expect(authService.verifyTwoFactor).not.toHaveBeenCalled();
   });
 });

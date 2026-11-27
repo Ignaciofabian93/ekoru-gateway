@@ -23,6 +23,26 @@ import {
   NotificationsClient,
   type LoginAlertDetails,
 } from '../mail/notifications.client';
+import { TwoFactorService } from './two-factor.service';
+import type { TwoFactorAnswer, TwoFactorChallengeResponse } from './two-factor';
+
+/** What the sign-in request says beyond the email and password (WEB-20). */
+export interface SignInContext {
+  /** The client can show a second step: it sent `twoFactor: true`. */
+  twoFactorCapable?: boolean;
+  /** A phone the seller trusted, sent by the app that enrolled it. */
+  deviceId?: string | null;
+  /** Language for the code email (es, en or fr). */
+  locale?: string;
+  /** The seller a valid access token on the request belongs to, if any. */
+  sessionSellerId?: string | null;
+}
+
+export interface SellerSession {
+  token: string;
+  refreshToken: string;
+  message: string;
+}
 
 const REFRESH_TOKEN_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -65,6 +85,7 @@ export class AuthService {
     private readonly i18nService: I18nService,
     private readonly tokenRepository: TokenRepository,
     private readonly notifications: NotificationsClient,
+    private readonly twoFactor: TwoFactorService,
   ) {
     // No default: without its own secret a refresh token would be signed with
     // the access secret and accepted as a 7-day access token.
@@ -212,11 +233,15 @@ export class AuthService {
     res: Response,
     language: SupportedLanguage = DEFAULT_LANGUAGE,
     device: LoginAlertDetails = {},
-  ) {
+    context: SignInContext = {},
+  ): Promise<SellerSession | TwoFactorChallengeResponse> {
     const formattedEmail = email.toLowerCase();
     const user = await this.prisma.seller.findUnique({
       where: { email: formattedEmail },
-      include: { businessProfile: { select: { approvalStatus: true } } },
+      include: {
+        businessProfile: { select: { approvalStatus: true } },
+        sellerPreferences: { select: { enableTwoFactorAuth: true } },
+      },
     });
 
     // One message for "no such account" and "wrong password" alike. Answering
@@ -248,6 +273,52 @@ export class AuthService {
       throw rejectCredentials();
     }
 
+    await this.assertSellerMayEnter(user, language);
+
+    // Two-step verification (WEB-20). A valid access token for this same
+    // seller skips it: that session already passed (or predates) the second
+    // step, and its holder could turn the setting off anyway. That is what
+    // keeps a password change signed in on the web and in the app, which
+    // sign in again with the new password right after it.
+    if (
+      user.sellerPreferences?.enableTwoFactorAuth &&
+      context.sessionSellerId !== user.id
+    ) {
+      // A client that can't show the step would read the challenge as a
+      // failed sign-in; say what to do instead (store builds of the app).
+      if (!context.twoFactorCapable) {
+        throw new BadRequestException(
+          this.i18nService.translate(
+            'auth.two_factor_update_required',
+            language,
+          ),
+        );
+      }
+      // The failure counter is left alone until the second step passes. A
+      // right password resetting it would hand whoever knows the password
+      // a fresh set of guesses at the code on every sign-in.
+      return this.twoFactor.start({
+        sellerId: user.id,
+        deviceId: context.deviceId,
+        locale: context.locale,
+        language,
+      });
+    }
+
+    return this.issueSellerSession({ seller: user, res, language, device });
+  }
+
+  /**
+   * The checks a seller passes after proving who they are (password, then the
+   * second step when there is one).
+   */
+  private async assertSellerMayEnter(
+    user: {
+      id: string;
+      businessProfile: { approvalStatus: string } | null;
+    },
+    language: SupportedLanguage,
+  ): Promise<void> {
     // A banned seller stays out (USR-17). The ban revoked their sessions, but
     // nothing stopped them signing in again with the same password. Asked
     // after the password, so only the account's owner learns of the ban.
@@ -272,30 +343,43 @@ export class AuthService {
         ),
       );
     }
+  }
 
+  /** Signs the seller in: tokens, cookies and the login alert. */
+  private async issueSellerSession({
+    seller,
+    res,
+    language,
+    device,
+  }: {
+    seller: { id: string; loginAttempts: number; lockedUntil: Date | null };
+    res: Response;
+    language: SupportedLanguage;
+    device: LoginAlertDetails;
+  }): Promise<SellerSession> {
     // Successful sign-in clears the counter and any expired lock.
-    if (user.loginAttempts !== 0 || user.lockedUntil) {
+    if (seller.loginAttempts !== 0 || seller.lockedUntil) {
       await this.prisma.seller.update({
-        where: { id: user.id },
+        where: { id: seller.id },
         data: { loginAttempts: 0, lockedUntil: null, lastLoginAt: new Date() },
       });
     } else {
       await this.prisma.seller.update({
-        where: { id: user.id },
+        where: { id: seller.id },
         data: { lastLoginAt: new Date() },
       });
     }
 
     const token = this.jwtService.sign(
-      { sellerId: user.id },
+      { sellerId: seller.id },
       { expiresIn: '15m' },
     );
 
-    const refreshToken = this.signRefreshToken({ sellerId: user.id });
+    const refreshToken = this.signRefreshToken({ sellerId: seller.id });
 
     await this.tokenRepository.save(
       refreshToken,
-      user.id,
+      seller.id,
       'seller',
       new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
     );
@@ -307,7 +391,7 @@ export class AuthService {
     // a slow SMTP hop can't stall the login, and the rejection is caught here
     // rather than surfacing as an unhandled rejection.
     this.notifications
-      .sendLoginAlert(user.id, { ...device, occurredAt: new Date() })
+      .sendLoginAlert(seller.id, { ...device, occurredAt: new Date() })
       .catch(() => undefined);
 
     return {
@@ -315,6 +399,142 @@ export class AuthService {
       refreshToken,
       message: this.i18nService.translate('auth.login_success', language),
     };
+  }
+
+  /**
+   * The second sign-in step (WEB-20): the emailed code, or the secret of a
+   * trusted phone the app unlocked with biometrics. A wrong answer counts
+   * toward the same 8-attempt lock as a wrong password.
+   */
+  async verifyTwoFactor({
+    challengeToken,
+    answer,
+    res,
+    language = DEFAULT_LANGUAGE,
+    device = {},
+  }: {
+    challengeToken: string;
+    answer: TwoFactorAnswer;
+    res: Response;
+    language?: SupportedLanguage;
+    device?: LoginAlertDetails;
+  }): Promise<SellerSession> {
+    const challenge = await this.twoFactor.find(challengeToken);
+    if (!challenge) throw this.twoFactor.expired(language);
+
+    const user = await this.prisma.seller.findUnique({
+      where: { id: challenge.sellerId },
+      include: { businessProfile: { select: { approvalStatus: true } } },
+    });
+    if (!user || user.email.endsWith(DELETED_EMAIL_SUFFIX)) {
+      throw this.twoFactor.expired(language);
+    }
+
+    // Before the answer is even looked at, as for the password.
+    if (user.lockedUntil && user.lockedUntil > new Date()) {
+      throw new BadRequestException(
+        this.i18nService.translate('auth.account_locked', language),
+      );
+    }
+
+    const matches = await this.twoFactor.answerMatches({
+      challenge,
+      challengeToken,
+      answer,
+    });
+    if (!matches) {
+      const exhausted = await this.twoFactor.registerWrongAnswer(challenge);
+      await this.registerFailedLogin(user.id, user.loginAttempts);
+      if (exhausted) throw this.twoFactor.expired(language);
+      if (answer.kind === 'code') {
+        throw new BadRequestException(
+          this.i18nService.translate('auth.two_factor_invalid_code', language),
+        );
+      }
+      // The code tells the app this phone is no longer trusted, so it forgets
+      // it and asks for an email code, rather than stopping as for a lock.
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'TWO_FACTOR_DEVICE_REFUSED',
+        message: this.i18nService.translate(
+          'auth.two_factor_device_refused',
+          language,
+        ),
+      });
+    }
+
+    if (!(await this.twoFactor.consume({ challenge, answer }))) {
+      throw this.twoFactor.expired(language);
+    }
+
+    // A ban or a rejection can land while the code is on its way.
+    await this.assertSellerMayEnter(user, language);
+    return this.issueSellerSession({ seller: user, res, language, device });
+  }
+
+  resendTwoFactorCode({
+    challengeToken,
+    locale,
+    language = DEFAULT_LANGUAGE,
+  }: {
+    challengeToken: string;
+    locale?: string;
+    language?: SupportedLanguage;
+  }) {
+    return this.twoFactor.resend({ challengeToken, locale, language });
+  }
+
+  /**
+   * Trusts the phone a signed-in seller is using, so later sign-ins pass the
+   * second step with biometrics. Only while two-step verification is on:
+   * turning it off forgets every phone (ekoru-users).
+   */
+  async enrollTrustedDevice({
+    sellerId,
+    name,
+    language = DEFAULT_LANGUAGE,
+  }: {
+    sellerId: string;
+    name?: string | null;
+    language?: SupportedLanguage;
+  }) {
+    const preferences = await this.prisma.sellerPreferences.findUnique({
+      where: { sellerId },
+      select: { enableTwoFactorAuth: true },
+    });
+    if (!preferences?.enableTwoFactorAuth) {
+      throw new BadRequestException(
+        this.i18nService.translate('auth.two_factor_off', language),
+      );
+    }
+    return this.twoFactor.enrollDevice({ sellerId, name });
+  }
+
+  async removeTrustedDevice({
+    sellerId,
+    deviceId,
+  }: {
+    sellerId: string;
+    deviceId: string;
+  }) {
+    return {
+      success: await this.twoFactor.removeDevice({ sellerId, deviceId }),
+    };
+  }
+
+  /**
+   * The seller a valid access token belongs to, or null. A refresh token
+   * never verifies here: it is signed with another secret.
+   */
+  sellerOfAccessToken(token: string | undefined): string | null {
+    if (!token) return null;
+    try {
+      const claims = this.jwtService.verify<{ sellerId?: unknown }>(token);
+      return typeof claims.sellerId === 'string' ? claims.sellerId : null;
+    } catch {
+      return null;
+    }
   }
 
   async loginAdmin(

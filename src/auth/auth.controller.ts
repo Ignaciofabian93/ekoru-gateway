@@ -1,15 +1,27 @@
 import {
   Controller,
   Post,
+  Delete,
   Body,
+  Param,
   Res,
   Req,
+  UseGuards,
   BadRequestException,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import type { Response, Request } from 'express';
 import { AuthService } from './auth.service';
 import { I18nService } from '../common/i18n';
+import { JwtAuthGuard } from './guards/jwt-auth.guard';
+import {
+  mailLocale,
+  readChallengeToken,
+  readDeviceId,
+  readVerifyBody,
+} from './two-factor';
+
+type SellerRequest = Request & { user: { sellerId: string } };
 
 /** RFC 5321's longest address, and far more than bcrypt reads of a password. */
 const MAX_EMAIL_LENGTH = 254;
@@ -51,6 +63,32 @@ function clientIp(req: Request): string | undefined {
   return req.ip || req.socket?.remoteAddress || undefined;
 }
 
+/** The access token a request carries: the web's cookie or the app's header. */
+function accessTokenOf(req: Request): string | undefined {
+  const cookie = req.cookies?.token as string | undefined;
+  if (cookie) return cookie;
+  const [scheme, token] = req.headers.authorization?.split(' ') ?? [];
+  return scheme === 'Bearer' && token ? token : undefined;
+}
+
+/**
+ * What a sign-in body adds for two-step verification (WEB-20): whether the
+ * client can show the step, and the trusted phone it speaks for.
+ */
+export function readSignInHints(body: unknown): {
+  twoFactorCapable: boolean;
+  deviceId: string | null;
+} {
+  const fields =
+    typeof body === 'object' && body !== null
+      ? (body as Record<string, unknown>)
+      : {};
+  return {
+    twoFactorCapable: fields.twoFactor === true,
+    deviceId: readDeviceId(fields.deviceId),
+  };
+}
+
 @Controller('session')
 export class AuthController {
   constructor(
@@ -80,9 +118,103 @@ export class AuthController {
       req.headers['accept-language'],
     );
     const { email, password } = this.credentials(body, language);
-    return this.authService.login(email, password, res, language, {
-      userAgent: req.headers['user-agent'],
-      ipAddress: clientIp(req),
+    return this.authService.login(
+      email,
+      password,
+      res,
+      language,
+      { userAgent: req.headers['user-agent'], ipAddress: clientIp(req) },
+      {
+        ...readSignInHints(body),
+        locale: mailLocale(req.headers['accept-language']),
+        sessionSellerId: this.authService.sellerOfAccessToken(
+          accessTokenOf(req),
+        ),
+      },
+    );
+  }
+
+  /** The second sign-in step: the emailed code or a trusted phone's secret. */
+  @Throttle(SIGN_IN_LIMIT)
+  @Post('auth/verify')
+  async verifyTwoFactor(
+    @Body() body: unknown,
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    const language = this.i18nService.parseAcceptLanguage(
+      req.headers['accept-language'],
+    );
+    const parsed = readVerifyBody(body);
+    if (!parsed) {
+      throw new BadRequestException(
+        this.i18nService.translate('auth.two_factor_invalid_code', language),
+      );
+    }
+    return this.authService.verifyTwoFactor({
+      ...parsed,
+      res,
+      language,
+      device: {
+        userAgent: req.headers['user-agent'],
+        ipAddress: clientIp(req),
+      },
+    });
+  }
+
+  @Throttle(SIGN_IN_LIMIT)
+  @Post('auth/resend')
+  async resendTwoFactorCode(@Body() body: unknown, @Req() req: Request) {
+    const language = this.i18nService.parseAcceptLanguage(
+      req.headers['accept-language'],
+    );
+    const challengeToken = readChallengeToken(body);
+    if (!challengeToken) {
+      throw new BadRequestException({
+        statusCode: 400,
+        error: 'Bad Request',
+        code: 'TWO_FACTOR_EXPIRED',
+        message: this.i18nService.translate(
+          'auth.two_factor_expired',
+          language,
+        ),
+      });
+    }
+    return this.authService.resendTwoFactorCode({
+      challengeToken,
+      language,
+      locale: mailLocale(req.headers['accept-language']),
+    });
+  }
+
+  /** Trusts the signed-in seller's phone for biometric sign-in (the app). */
+  @UseGuards(JwtAuthGuard)
+  @Post('devices')
+  enrollTrustedDevice(@Body() body: unknown, @Req() req: SellerRequest) {
+    const name =
+      typeof body === 'object' && body !== null
+        ? (body as Record<string, unknown>).name
+        : undefined;
+    return this.authService.enrollTrustedDevice({
+      sellerId: req.user.sellerId,
+      name: typeof name === 'string' ? name : null,
+      language: this.i18nService.parseAcceptLanguage(
+        req.headers['accept-language'],
+      ),
+    });
+  }
+
+  @UseGuards(JwtAuthGuard)
+  @Delete('devices/:deviceId')
+  removeTrustedDevice(
+    @Param('deviceId') deviceId: string,
+    @Req() req: SellerRequest,
+  ) {
+    const id = readDeviceId(deviceId);
+    if (!id) return { success: false };
+    return this.authService.removeTrustedDevice({
+      sellerId: req.user.sellerId,
+      deviceId: id,
     });
   }
 

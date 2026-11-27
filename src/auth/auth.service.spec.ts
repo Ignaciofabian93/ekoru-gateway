@@ -7,6 +7,7 @@ import { PrismaService } from '../prisma/prisma.service';
 import { TokenRepository } from './token.repository';
 import { I18nService } from '../common/i18n';
 import { NotificationsClient } from '../mail/notifications.client';
+import { TwoFactorService } from './two-factor.service';
 import { Response } from 'express';
 import * as bcrypt from 'bcrypt';
 
@@ -136,6 +137,9 @@ describe('AuthService', () => {
           provide: NotificationsClient,
           useValue: notificationsClient,
         },
+        // Two-step sign-in has its own spec (two-factor.spec.ts); none of
+        // these sellers turned it on.
+        { provide: TwoFactorService, useValue: {} },
       ],
     }).compile();
     testingModule = module;
@@ -177,7 +181,10 @@ describe('AuthService', () => {
       );
       expect(prismaService.seller.findUnique).toHaveBeenCalledWith({
         where: { email: 'test@example.com' },
-        include: { businessProfile: { select: { approvalStatus: true } } },
+        include: {
+          businessProfile: { select: { approvalStatus: true } },
+          sellerPreferences: { select: { enableTwoFactorAuth: true } },
+        },
       });
       const cookieSpy = res.cookie as jest.Mock;
       expect(cookieSpy).toHaveBeenCalledTimes(2);
@@ -205,7 +212,10 @@ describe('AuthService', () => {
 
       expect(prismaService.seller.findUnique).toHaveBeenCalledWith({
         where: { email: 'test@example.com' },
-        include: { businessProfile: { select: { approvalStatus: true } } },
+        include: {
+          businessProfile: { select: { approvalStatus: true } },
+          sellerPreferences: { select: { enableTwoFactorAuth: true } },
+        },
       });
     });
 
