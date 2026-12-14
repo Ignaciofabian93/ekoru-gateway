@@ -5,6 +5,8 @@ import { NestExpressApplication } from '@nestjs/platform-express';
 import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import type { IncomingMessage } from 'http';
+import { CLIENT_CONTEXT_HEADERS } from './common/client-context';
+import { clientContextMiddleware } from './middleware/client-context';
 import { metricsGuard } from './middleware/metrics-guard';
 
 /** Largest JSON or form body the gateway parses. */
@@ -64,11 +66,22 @@ async function bootstrap() {
     origin,
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'Cookie'],
+    // Plus what an app says about itself (common/client-context), so the web
+    // can send it too: a browser refuses any header not listed here.
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'Cookie',
+      ...CLIENT_CONTEXT_HEADERS,
+    ],
   });
 
   // Cookie parser middleware
   app.use(cookieParser());
+
+  // What the app says about itself, on `req.clientContext` for every route,
+  // and 5xx answers logged with it.
+  app.use(clientContextMiddleware());
 
   // Bodies up to 1 MB, like every subgraph (GW-6). It was 20 MB, parsed on
   // every route before any check, so a few large posts at once could use up

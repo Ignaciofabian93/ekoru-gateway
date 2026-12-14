@@ -1,3 +1,4 @@
+import type { IncomingHttpHeaders } from 'node:http';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { GraphQLModule } from '@nestjs/graphql';
@@ -5,6 +6,7 @@ import { ApolloGatewayDriver, ApolloGatewayDriverConfig } from '@nestjs/apollo';
 import { IntrospectAndCompose } from '@apollo/gateway';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { checkAccessToken } from './auth/access-token';
+import { readClientContext } from './common/client-context';
 import { APP_GUARD } from '@nestjs/core';
 import depthLimit from 'graphql-depth-limit';
 import {
@@ -154,6 +156,10 @@ import { PrometheusModule } from '@willsoto/nestjs-prometheus';
                 adminSellerId: decoded?.adminSellerId ?? undefined,
                 clientIp: req.ip,
                 auth,
+                // Read by the middleware in main.ts; read here when it didn't run.
+                client:
+                  req.clientContext ??
+                  readClientContext(req.headers as IncomingHttpHeaders),
               } as GatewayContext & { req: any; res: any };
               /* eslint-enable @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-call */
             },

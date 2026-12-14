@@ -6,6 +6,7 @@ import {
   type AccessTokenCheck,
   describeAccessToken,
 } from '../auth/access-token';
+import { type ClientContext, describeClient } from '../common/client-context';
 import { I18nService } from '../common/i18n';
 
 /**
@@ -31,6 +32,7 @@ const SERVER_ONLY_EXTENSIONS = ['stacktrace', 'exception', 'serviceName'];
 interface ReportingContext extends BaseContext {
   auth?: AccessTokenCheck;
   clientIp?: string;
+  client?: ClientContext;
   req?: { headers?: Record<string, string | string[] | undefined> };
 }
 
@@ -39,7 +41,9 @@ interface ReportingContext extends BaseContext {
  *
  * Every error the gateway returns is logged on one line with the operation,
  * the field, the subgraph it came from, who was asking and, for a rejected
- * session, why (expired, missing, bad signature). Errors the app was not meant
+ * session, why (expired, missing, bad signature), then the app, build, phone
+ * and the app's request, install and session ids (common/client-context).
+ * Errors the app was not meant
  * to read (internal failures, unreachable subgraphs, raw driver messages)
  * reach it as a generic message carrying the same `ref` as the log line, so a
  * user's report leads straight to it.
@@ -60,6 +64,7 @@ export function graphqlErrorReportingPlugin(): ApolloServerPlugin<ReportingConte
             'unnamed operation';
           const who = describeAccessToken(ctx.contextValue.auth);
           const ip = ctx.contextValue.clientIp ?? 'unknown ip';
+          const client = describeClient(ctx.contextValue.client);
 
           for (const error of ctx.errors) {
             const code = codeOf(error.extensions?.code);
@@ -68,7 +73,7 @@ export function graphqlErrorReportingPlugin(): ApolloServerPlugin<ReportingConte
               typeof error.extensions?.serviceName === 'string'
                 ? ` from ${error.extensions.serviceName}`
                 : '';
-            const line = `[ref ${ref}] ${code} in ${operation}${field}${service}: "${error.message}" | ${who} | ip ${ip}`;
+            const line = `[ref ${ref}] ${code} in ${operation}${field}${service}: "${error.message}" | ${who} | ip ${ip} | ${client}`;
 
             if (CLIENT_FACING.has(code)) {
               logger.warn(line);

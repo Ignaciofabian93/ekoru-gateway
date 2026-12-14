@@ -6,6 +6,7 @@ import {
 import { OperationTypeNode } from 'graphql';
 import { verify } from 'jsonwebtoken';
 import type { AccessTokenCheck } from '../auth/access-token';
+import type { ClientContext } from '../common/client-context';
 
 /**
  * How long a subgraph gets to answer (INF-24). Without a limit Node waits up
@@ -46,6 +47,8 @@ export interface GatewayContext {
   clientIp?: string;
   /** Why the request is, or is not, signed in. For the error log. */
   auth?: AccessTokenCheck;
+  /** What the calling app says about itself. For the logs and metrics only. */
+  client?: ClientContext;
   extensions?: {
     sellerId?: string;
     adminId?: string;
